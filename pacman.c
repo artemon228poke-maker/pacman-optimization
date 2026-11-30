@@ -55,6 +55,16 @@ static int map[ROWS][COLS] = {
 
 static int map_orig[ROWS][COLS];
 
+/* список клеток с обычными точками */
+typedef struct {
+    int row, col;
+} Dot;
+
+static Dot dots[ROWS * COLS];
+static int dot_index[ROWS][COLS];
+static int dot_count;
+static GLuint wall_list;
+
 /* ─── структуры ─── */
 typedef struct {
     float x, y;
@@ -168,6 +178,34 @@ static void place_boosts(void) {
 }
 
 /* ─── инициализация ─── */
+/* собираем точки в отдельный массив после расстановки бустов */
+static void init_dots(void) {
+    dot_count = 0;
+    for (int r = 0; r < ROWS; r++) {
+        for (int c = 0; c < COLS; c++) {
+            dot_index[r][c] = -1;
+            if (map[r][c] == 2) {
+                dot_index[r][c] = dot_count;
+                dots[dot_count++] = (Dot){r, c};
+            }
+        }
+    }
+}
+
+/* удаляем точку не сдвигая весь массив */
+static void remove_dot(int r, int c) {
+    int i = dot_index[r][c];
+    if (i < 0) return;
+
+    /* ставим последнюю точку на место съеденной */
+    dot_count--;
+    if (i != dot_count) {
+        dots[i] = dots[dot_count];
+        dot_index[dots[i].row][dots[i].col] = i;
+    }
+    dot_index[r][c] = -1;
+}
+
 static void init_game(void) {
     memcpy(map, map_orig, sizeof(map));
 
@@ -199,6 +237,7 @@ static void init_game(void) {
     lives = 3;
 
     place_boosts();
+    init_dots();
 
     for (int r = 0; r < ROWS; r++)
         for (int c = 0; c < COLS; c++)
@@ -324,6 +363,7 @@ static void update(float dt) {
     int eat_c = pixel_to_tile(pac.x), eat_r = pixel_to_tile(pac.y);
     if (eat_c >= 0 && eat_c < COLS && eat_r >= 0 && eat_r < ROWS) {
         if (map[eat_r][eat_c] == 2) {
+            remove_dot(eat_r, eat_c);
             map[eat_r][eat_c] = 0;
             score += (double_timer > 0) ? 20 : 10;
             dots_left--;
@@ -654,6 +694,28 @@ static void draw_you_win_banner(void) {
 }
 
 /* ─── основной рендер ─── */
+/* стены не меняются поэтому записываем их отрисовку один раз */
+static void init_walls(void) {
+    Color wall_col = {33, 33, 222, 255};
+    Color dark = {20, 20, 150, 255};
+
+    wall_list = glGenLists(1);
+    if (wall_list == 0) {
+        fprintf(stderr, "could not create wall list\n");
+        exit(1);
+    }
+    glNewList(wall_list, GL_COMPILE);
+    for (int r = 0; r < ROWS; r++) {
+        for (int c = 0; c < COLS; c++) {
+            if (map_orig[r][c] != 1) continue;
+            int x = c * TILE, y = r * TILE;
+            gl_fill_rect(x, y, TILE, TILE, wall_col);
+            gl_fill_rect(x + 2, y + 2, TILE - 4, TILE - 4, dark);
+        }
+    }
+    glEndList();
+}
+
 static void render(void) {
     double start = 0;
     if (bench_measure) start = now_seconds(CLOCK_MONOTONIC);
@@ -661,34 +723,30 @@ static void render(void) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
-    Color wall_col = {33, 33, 222, 255};
-    Color dot_col  = {255, 255, 200, 255};
+    /* стены уже записаны в список команд opengl */
+    glCallList(wall_list);
 
-    /* карта */
-    for (int r = 0; r < ROWS; r++) {
-        for (int c = 0; c < COLS; c++) {
-            int x = c * TILE, y = r * TILE;
-            if (map[r][c] == 1) {
-                gl_fill_rect(x, y, TILE, TILE, wall_col);
-                Color dark = {20, 20, 150, 255};
-                gl_fill_rect(x + 2, y + 2, TILE - 4, TILE - 4, dark);
-            } else if (map[r][c] == 2) {
-                gl_fill_circle(x + TILE/2, y + TILE/2, DOT_R, dot_col);
-            } else if (map[r][c] == 3) {
-                Color bc = {255, 255, 255, 255};
-                for (int bi = 0; bi < 3; bi++) {
-                    if (boosts[bi].active && boosts[bi].row == r && boosts[bi].col == c) {
-                        switch (boosts[bi].type) {
-                            case BOOST_SLOW:       bc = (Color){0, 200, 255, 255}; break;
-                            case BOOST_DOUBLE:     bc = (Color){255, 215, 0, 255}; break;
-                            case BOOST_INVINCIBLE: bc = (Color){0, 255, 100, 255}; break;
-                        }
-                    }
-                }
-                int pulse = (int)(6 + 3 * sin(g_ticks / 12.0));
-                gl_fill_circle(x + TILE/2, y + TILE/2, pulse, bc);
-            }
+    /* рисуем только те точки которые еще остались */
+    Color dot_col = {255, 255, 200, 255};
+    for (int i = 0; i < dot_count; i++) {
+        int x = dots[i].col * TILE + TILE/2;
+        int y = dots[i].row * TILE + TILE/2;
+        gl_fill_circle(x, y, DOT_R, dot_col);
+    }
+
+    /* бусты хранятся отдельно и меняют размер со временем */
+    for (int i = 0; i < 3; i++) {
+        if (!boosts[i].active) continue;
+        int r = boosts[i].row, c = boosts[i].col;
+        if (map[r][c] != 3) continue;
+        Color bc = {255, 255, 255, 255};
+        switch (boosts[i].type) {
+            case BOOST_SLOW:       bc = (Color){0, 200, 255, 255}; break;
+            case BOOST_DOUBLE:     bc = (Color){255, 215, 0, 255}; break;
+            case BOOST_INVINCIBLE: bc = (Color){0, 255, 100, 255}; break;
         }
+        int pulse = (int)(6 + 3 * sin(g_ticks / 12.0));
+        gl_fill_circle(c * TILE + TILE/2, r * TILE + TILE/2, pulse, bc);
     }
 
     /* пакман */
@@ -897,6 +955,7 @@ int main(int argc, char **argv) {
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     init_game();
+    init_walls();
 
     glutDisplayFunc(on_display);
     glutReshapeFunc(on_reshape);
