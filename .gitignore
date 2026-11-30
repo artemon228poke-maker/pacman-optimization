@@ -1,0 +1,4 @@
+pacman
+.DS_Store
+*.o
+*.dSYM/
