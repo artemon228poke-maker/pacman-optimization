@@ -93,6 +93,25 @@ static float  double_timer    = 0;
 static float  invincible_timer = 0;
 static int    g_ticks     = 0;          /* счётчик кадров для анимации */
 
+/* переменные для замеров производительности */
+#define BENCH_WARMUP 60
+#define BENCH_FRAMES 600
+static int bench_mode = 0;
+static int bench_frame = 0;
+static int bench_measure = 0;
+static double bench_update_sum = 0;
+static double bench_draw_sum = 0;
+static double bench_swap_sum = 0;
+static double bench_wall_start = 0;
+static double bench_cpu_start = 0;
+
+/* получаем текущее время в секундах */
+static double now_seconds(clockid_t clock_id) {
+    struct timespec t;
+    clock_gettime(clock_id, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec / 1000000000.0;
+}
+
 /* ═══════════════════════════════════════════════════════════
    ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ (логика — без изменений)
    ═══════════════════════════════════════════════════════════ */
@@ -636,6 +655,9 @@ static void draw_you_win_banner(void) {
 
 /* ─── основной рендер ─── */
 static void render(void) {
+    double start = 0;
+    if (bench_measure) start = now_seconds(CLOCK_MONOTONIC);
+
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
@@ -740,21 +762,88 @@ static void render(void) {
     if (game_over) draw_game_over_banner();
     if (you_win)   draw_you_win_banner();
 
-    glutSwapBuffers();
+    /* отдельно измеряем отрисовку и смену буферов */
+    if (bench_measure) {
+        double draw_end = now_seconds(CLOCK_MONOTONIC);
+        bench_draw_sum += draw_end - start;
+        glutSwapBuffers();
+        bench_swap_sum += now_seconds(CLOCK_MONOTONIC) - draw_end;
+    } else {
+        glutSwapBuffers();
+    }
 }
 
+/* в режиме замеров кадры рисуются из функции таймера */
+static void on_display(void) {
+    if (!bench_mode) render();
+}
 
+/* выводим среднее время на кадр и время работы процессора */
+static void print_bench(void) {
+    double wall = now_seconds(CLOCK_MONOTONIC) - bench_wall_start;
+    double cpu = now_seconds(CLOCK_PROCESS_CPUTIME_ID) - bench_cpu_start;
+
+    printf("frames,update_us,draw_us,swap_us,wall_s,cpu_s,cpu_percent,score,lives,dots_left\n");
+    printf("%d,%.3f,%.3f,%.3f,%.6f,%.6f,%.2f,%d,%d,%d\n",
+           BENCH_FRAMES,
+           bench_update_sum * 1000000.0 / BENCH_FRAMES,
+           bench_draw_sum * 1000000.0 / BENCH_FRAMES,
+           bench_swap_sum * 1000000.0 / BENCH_FRAMES,
+           wall, cpu, cpu * 100.0 / wall, score, lives, dots_left);
+    fflush(stdout);
+}
+
+/* запускаем одинаковое движение для всех версий игры */
+static void bench_step(void) {
+    static const int dirs[] = {DIR_RIGHT, DIR_UP, DIR_LEFT, DIR_DOWN};
+
+    /* первые кадры нужны для прогрева и не входят в замеры */
+    bench_measure = bench_frame >= BENCH_WARMUP;
+    if (bench_frame == BENCH_WARMUP) {
+        bench_wall_start = now_seconds(CLOCK_MONOTONIC);
+        bench_cpu_start = now_seconds(CLOCK_PROCESS_CPUTIME_ID);
+    }
+
+    /* перезапускаем игру если она закончилась раньше теста */
+    if (game_over || you_win) init_game();
+
+    /* раз в 60 кадров меняем направление движения */
+    if (bench_frame % 60 == 0)
+        pac.next_dir = dirs[(bench_frame / 60) % 4];
+
+    g_ticks++;
+    double start = 0;
+    if (bench_measure) start = now_seconds(CLOCK_MONOTONIC);
+    update(1.0f / FPS);
+    if (bench_measure)
+        bench_update_sum += now_seconds(CLOCK_MONOTONIC) - start;
+
+    /* рисуем ровно один кадр после каждого обновления */
+    render();
+    bench_measure = 0;
+    bench_frame++;
+
+    if (bench_frame == BENCH_WARMUP + BENCH_FRAMES) {
+        print_bench();
+        exit(0);
+    }
+}
 
 static void on_timer(int value) {
     (void)value;
-    g_ticks++;
-    update(1.0f / FPS);
-    glutPostRedisplay();
+    if (bench_mode) {
+        bench_step();
+    } else {
+        g_ticks++;
+        update(1.0f / FPS);
+        glutPostRedisplay();
+    }
     glutTimerFunc(1000 / FPS, on_timer, 0);
 }
 
 static void on_key_down(unsigned char key, int mx, int my) {
     (void)mx; (void)my;
+    if (bench_mode) return;
     switch (key) {
         case 'w': case 'W': pac.next_dir = DIR_UP;    break;
         case 's': case 'S': pac.next_dir = DIR_DOWN;  break;
@@ -767,6 +856,7 @@ static void on_key_down(unsigned char key, int mx, int my) {
 
 static void on_special_key(int key, int mx, int my) {
     (void)mx; (void)my;
+    if (bench_mode) return;
     switch (key) {
         case GLUT_KEY_UP:    pac.next_dir = DIR_UP;    break;
         case GLUT_KEY_DOWN:  pac.next_dir = DIR_DOWN;  break;
@@ -787,7 +877,15 @@ static void on_reshape(int w, int h) {
 
 
 int main(int argc, char **argv) {
-    srand((unsigned)time(NULL));
+    /* включаем замеры только при запуске с параметром bench */
+    if (argc == 2 && strcmp(argv[1], "--bench") == 0) {
+        bench_mode = 1;
+        argc = 1;
+        argv[1] = NULL;
+    }
+
+    /* одинаковые случайные числа нужны для повторяемости теста */
+    srand(bench_mode ? 1u : (unsigned)time(NULL));
     memcpy(map_orig, map, sizeof(map));
 
     glutInit(&argc, argv);
@@ -800,7 +898,7 @@ int main(int argc, char **argv) {
 
     init_game();
 
-    glutDisplayFunc(render);
+    glutDisplayFunc(on_display);
     glutReshapeFunc(on_reshape);
     glutKeyboardFunc(on_key_down);
     glutSpecialFunc(on_special_key);
