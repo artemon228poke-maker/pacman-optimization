@@ -283,9 +283,7 @@ static void respawn_pac(void) {
 }
 
 /* ─── ИИ призраков ─── */
-static void ghost_choose_dir(Ghost *g) {
-    int tc = pixel_to_tile(g->x);
-    int tr = pixel_to_tile(g->y);
+static void ghost_choose_dir(Ghost *g, int tc, int tr) {
 
     int reverse = DIR_NONE;
     switch (g->dir) {
@@ -358,13 +356,14 @@ static void update(float dt) {
 
     if (pac_aligned) {
         int tc = pixel_to_tile(pac.x), tr = pixel_to_tile(pac.y);
+
         if (pac.next_dir != DIR_NONE && can_move_tile(tc, tr, pac.next_dir)) {
             pac.x = snap_to_tile(pac.x);
             pac.y = snap_to_tile(pac.y);
             pac.dir = pac.next_dir;
             pac.next_dir = DIR_NONE;
         }
-        tc = pixel_to_tile(pac.x); tr = pixel_to_tile(pac.y);
+
         if (pac.dir != DIR_NONE && !can_move_tile(tc, tr, pac.dir)) {
             pac.x = snap_to_tile(pac.x);
             pac.y = snap_to_tile(pac.y);
@@ -435,7 +434,7 @@ static void update(float dt) {
                 g->y = snap_to_tile(g->y);
                 g->last_decision_col = gtc;
                 g->last_decision_row = gtr;
-                ghost_choose_dir(g);
+                ghost_choose_dir(g, gtc, gtr);
                 if (g->dir == DIR_NONE || !can_move_tile(gtc, gtr, g->dir)) {
                     int dirs[4] = {DIR_UP,DIR_DOWN,DIR_LEFT,DIR_RIGHT};
                     g->dir = DIR_NONE;
