@@ -20,6 +20,15 @@
 #define BOOST_R 6
 #define PI 3.14159265358979323846
 
+#define CIRCLE_SEGMENTS 32
+#define GHOST_SEGMENTS 32
+
+static float circle_cos[CIRCLE_SEGMENTS + 1];
+static float circle_sin[CIRCLE_SEGMENTS + 1];
+
+static float ghost_cos[GHOST_SEGMENTS + 1];
+static float ghost_sin[GHOST_SEGMENTS + 1];
+
 enum { DIR_NONE, DIR_UP, DIR_DOWN, DIR_LEFT, DIR_RIGHT };
 enum { BOOST_SLOW, BOOST_DOUBLE, BOOST_INVINCIBLE, BOOST_COUNT };
 
@@ -204,6 +213,20 @@ static void remove_dot(int r, int c) {
         dot_index[dots[i].row][dots[i].col] = i;
     }
     dot_index[r][c] = -1;
+}
+
+static void init_trig_tables(void) {
+    for (int i = 0; i <= CIRCLE_SEGMENTS; i++) {
+        float a = 2.0f * (float)PI * i / CIRCLE_SEGMENTS;
+        circle_cos[i] = cosf(a);
+        circle_sin[i] = sinf(a);
+    }
+
+    for (int i = 0; i <= GHOST_SEGMENTS; i++) {
+        float a = (float)PI * i / GHOST_SEGMENTS;
+        ghost_cos[i] = cosf(a);
+        ghost_sin[i] = sinf(a);
+    }
 }
 
 static void init_game(void) {
@@ -483,12 +506,15 @@ static void gl_fill_rect(int x, int y, int w, int h, Color c) {
 
 static void gl_fill_circle(int cx, int cy, int rad, Color c) {
     gl_set_color(c);
-    int segments = 32;
+
     glBegin(GL_TRIANGLE_FAN);
         glVertex2i(cx, cy);
-        for (int i = 0; i <= segments; i++) {
-            float a = 2.0f * PI * i / segments;
-            glVertex2f(cx + cosf(a) * rad, cy + sinf(a) * rad);
+
+        for (int i = 0; i <= CIRCLE_SEGMENTS; i++) {
+            glVertex2f(
+                cx + circle_cos[i] * rad,
+                cy + circle_sin[i] * rad
+            );
         }
     glEnd();
 }
@@ -540,9 +566,11 @@ static void gl_draw_ghost(int cx, int cy, int rad, Color col) {
     gl_set_color(col);
     glBegin(GL_TRIANGLE_FAN);
         glVertex2i(cx, cy - 2);
-        for (int i = 0; i <= 32; i++) {
-            float a = PI * i / 32.0f;
-            glVertex2f(cx + cosf(a) * rad, cy - 2 - sinf(a) * rad);
+        for (int i = 0; i <= GHOST_SEGMENTS; i++) {
+            glVertex2f(
+                cx + ghost_cos[i] * rad,
+                cy - 2 - ghost_sin[i] * rad
+            );
         }
     glEnd();
 
@@ -954,6 +982,7 @@ int main(int argc, char **argv) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
+    init_trig_tables();
     init_game();
     init_walls();
 
